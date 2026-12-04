@@ -1,0 +1,11 @@
+# local credentials and notes (never commit)
+*.local.*
+CLAUDE.local.md
+secrets/
+
+# runtime data
+data/
+
+# Python
+__pycache__/
+*.pyc

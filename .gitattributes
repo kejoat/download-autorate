@@ -1,0 +1,3 @@
+# LF everywhere: the script and the compose file run on Linux
+* text=auto eol=lf
+*.svg text eol=lf

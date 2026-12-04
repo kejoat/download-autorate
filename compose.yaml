@@ -1,0 +1,69 @@
+# download-autorate for TrueNAS SCALE ("Apps > Discover Apps > ... > Install via YAML") or plain Docker Compose.
+# App name in TrueNAS: lowercase letters, digits and hyphens only (e.g. "download-autorate").
+# Replace /mnt/POOL/apps/download-autorate with your folder. Change only the left (host) side of the volumes;
+# inside the container the paths stay /app and /data. The apps user (uid 568) needs read access to app/
+# (plus traverse on the parent folders) and write access to data/ (log file + saved original limits).
+# Settings: see README.md. Start with DRY_RUN "1" and switch to "0" once the logs look right.
+
+services:
+  download-autorate:
+    image: python:3.13-alpine
+    command: ["python", "-u", "/app/download_autorate.py"]
+    restart: unless-stopped
+    stop_grace_period: 30s               # time to put the original limits back on "docker stop"
+    user: "568:568"                      # TrueNAS "apps" user
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=1m"]
+    mem_limit: 64m
+    cpus: 0.25
+    pids_limit: 32
+    volumes:
+      - /mnt/POOL/apps/download-autorate/app:/app:ro
+      - /mnt/POOL/apps/download-autorate/data:/data
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      TZ: "CET-1CEST,M3.5.0,M10.5.0/3"   # POSIX TZ string (the alpine image ships no tz database)
+      DRY_RUN: "1"                       # 1 = only log what would be set
+      LOG_DIR: "/data"                   # rotating download-autorate.log + saved original limits
+      # --- your line, in Mbit/s ---
+      DL_MAX_MBIT: "100"                 # the best download speed the line ever reaches (a bit below it)
+      DL_MIN_MBIT: "10"                  # never throttle the clients below this
+      UL_MAX_MBIT: "20"                  # best upload speed; "0" = leave the upload limit alone
+      UL_MIN_MBIT: "1"
+      # --- clients ---
+      CLIENTS: "qbittorrent"             # comma-separated: qbittorrent, sabnzbd
+      QBIT_URL: "http://192.0.2.10:8080" # WebUI address as seen from this container
+      QBIT_API_KEY: ""                   # qBittorrent >= 5.2: Options > WebUI > API Key
+      # QBIT_USERNAME: ""                # older qBittorrent: WebUI login instead of the API key
+      # QBIT_PASSWORD: ""                # write "$" as "$$"; or QBIT_PASSWORD_FILE: /path/in/container
+      # SAB_URL: "http://192.0.2.10:8080"
+      # SAB_API_KEY: ""                  # the full API key (Config > General), not the NZB key
+      # --- optional tuning (defaults shown) ---
+      # REFLECTORS: "1.1.1.1:443,9.9.9.9:443,8.8.8.8:443"
+      # TICK: "1"
+      # DELAY_THRESHOLD_MS: "30"
+      # WINDOW_TICKS: "4"
+      # BLOAT_TICKS: "2"
+      # DECREASE_FACTOR: "0.8"
+      # DECREASE_HOLD: "3"
+      # INCREASE_DELAY: "10"
+      # INCREASE_FAST: "1.04"
+      # INCREASE_SLOW: "1.005"
+      # HIGH_LOAD: "0.75"
+      # IDLE_MBIT: "1"
+      # MIN_CHANGE_PCT: "3"
+      # LOG_EVERY: "60"
+      # RESTORE_ON_EXIT: "1"
+    healthcheck:
+      test: ["CMD", "python", "/app/download_autorate.py", "--health"]
+      interval: 60s
+      timeout: 10s
+      start_period: 60s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "1m"
+        max-file: "3"
