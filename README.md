@@ -27,7 +27,8 @@ every TICK (1 s):
   read every client's current download/upload rate
   ├─ extra delay > DELAY_THRESHOLD_MS in BLOAT_TICKS of the last WINDOW_TICKS ticks:
   │     the line is congested → limit = min(limit, achieved rate) × DECREASE_FACTOR
-  │     (only for a direction that carries traffic; not more often than every DECREASE_HOLD s)
+  │     (for the direction using the larger share of its maximum, the other only if it carries
+  │     at least LOADED_SHARE of its maximum; not more often than every DECREASE_HOLD s)
   ├─ no congestion in the window, INCREASE_DELAY s after the last cut,
   │  and the clients use at least HIGH_LOAD of their limit:
   │     limit × INCREASE_FAST, or × INCREASE_SLOW once it is near the rate where the line last got congested
@@ -104,6 +105,7 @@ All settings are environment variables. Speeds are in **Mbit/s**, like your prov
 | `INCREASE_DELAY` | `10` | Seconds after a cut before the limit may grow again. |
 | `INCREASE_FAST` / `INCREASE_SLOW` | `1.04` / `1.005` | Growth per tick, slow within 90 % of the last congestion point. |
 | `HIGH_LOAD` | `0.75` | Grow only while the clients use at least this fraction of the limit. |
+| `LOADED_SHARE` | `0.25` | On congestion the direction using the larger share of its maximum is cut; the other one only if it carries at least this share of its maximum (a trickle of seeding keeps its upload limit). |
 | `IDLE_MBIT` | `1` | Below this a direction counts as idle. |
 | `MIN_CHANGE_PCT` | `3` | Send a new limit only when it changes by more than this. |
 | `LOG_EVERY` | `60` | Seconds between summary lines; `0` = none. |

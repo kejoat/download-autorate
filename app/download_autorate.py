@@ -141,6 +141,7 @@ class Config:
     increase_fast: float = 1.04
     increase_slow: float = 1.005
     high_load: float = 0.75
+    loaded_share: float = 0.25
     idle_mbit: float = 1.0
     alpha_base_up: float = 0.001
     alpha_base_up_idle: float = 0.01
@@ -206,6 +207,7 @@ class Config:
             increase_fast=_num("INCREASE_FAST", 1.04, 1.0, 2.0),
             increase_slow=_num("INCREASE_SLOW", 1.005, 1.0, 2.0),
             high_load=_num("HIGH_LOAD", 0.75, 0.1, 1.0),
+            loaded_share=_num("LOADED_SHARE", 0.25, 0.0, 1.0),
             idle_mbit=_num("IDLE_MBIT", 1.0, 0.01),
             alpha_base_up=_num("ALPHA_BASE_UP", 0.001, 0.0, 1.0),
             alpha_base_up_idle=_num("ALPHA_BASE_UP_IDLE", 0.01, 0.0, 1.0),
@@ -344,7 +346,13 @@ class DelayMonitor:
                     continue
                 delta = value - base
                 deltas.append(delta)
-                self.base[target] = base + (ALPHA_BASE_DOWN if delta < 0 else alpha_up) * delta
+                if delta < 0:
+                    self.base[target] = base + ALPHA_BASE_DOWN * delta
+                else:
+                    # Upward steps are capped at the threshold: a burst of 400 ms spikes from other traffic
+                    # must not drag the baseline up (that would hide our own congestion for a while), while a
+                    # real permanent change (new route) is still learned within minutes.
+                    self.base[target] = base + alpha_up * min(delta, self.cfg.delay_threshold_ms)
             elif status == "timeout":
                 deltas.append(value)  # a lost handshake counts as a large delay
         if answered == 0:
@@ -631,7 +639,7 @@ class Controller:
 
     # -- statistics for the periodic summary
     def _reset_stats(self) -> None:
-        self.stats = {"ticks": 0, "bloated": 0, "no_measurement": 0, "decreases": 0, "increases": 0,
+        self.stats = {"ticks": 0, "bloated": 0, "bloated_while_idle": 0, "no_measurement": 0, "decreases": 0, "increases": 0,
                       "delta_max": None, "deltas": collections.deque(maxlen=3600), "dl": 0.0, "ul": 0.0, "sets": 0}
         self.stats_since = self.clock()
 
@@ -697,6 +705,7 @@ class Controller:
         st["delta_max"] = delta if st["delta_max"] is None else max(st["delta_max"], delta)
         bloated = delta > cfg.delay_threshold_ms
         st["bloated"] += bloated
+        st["bloated_while_idle"] += bloated and idle  # someone else fills the line
         self.window.append(bloated)
 
         override = any(s.override for s in samples.values())
@@ -715,12 +724,11 @@ class Controller:
         self.state = "steady"
         if sum(self.window) >= cfg.bloat_ticks and now - self.last_decrease >= cfg.decrease_hold:
             changed = []
-            for d, achieved in ((self.dl, total_dl), (self.ul, total_ul)):
-                if d is not None and achieved >= cfg.idle:
-                    before = d.limit
-                    if d.decrease(achieved, cfg.decrease_factor):
-                        changed.append({"dir": d.name, "from_mbit": mbit(before), "to_mbit": mbit(d.limit),
-                                        "achieved_mbit": mbit(achieved)})
+            for d, achieved in self._cut_candidates(total_dl, total_ul):
+                before = d.limit
+                if d.decrease(achieved, cfg.decrease_factor):
+                    changed.append({"dir": d.name, "from_mbit": mbit(before), "to_mbit": mbit(d.limit),
+                                    "achieved_mbit": mbit(achieved)})
             self.last_decrease = now
             if changed:
                 st["decreases"] += 1
@@ -736,6 +744,16 @@ class Controller:
                     self.state = "increase"
         self.apply(samples)
         return self.state
+
+    def _cut_candidates(self, total_dl: float, total_ul: float) -> list:
+        """Directions to cut on congestion: the one using the largest share of its maximum (most likely the
+        cause), plus the other only if it carries at least LOADED_SHARE of its maximum. A trickle of seeding
+        upload next to a big download must not lose its limit."""
+        active = [(d, a) for d, a in ((self.dl, total_dl), (self.ul, total_ul)) if d is not None and a >= self.cfg.idle]
+        if not active:
+            return []
+        top = max(active, key=lambda x: x[1] / x[0].hi)[0]
+        return [(d, a) for d, a in active if d is top or a >= self.cfg.loaded_share * d.hi]
 
     def _due(self, name: str, idx: int, value: float | None) -> bool:
         """Send a limit only if it changed noticeably (fewer API calls and config writes in the client),
@@ -803,7 +821,8 @@ class Controller:
             dl_limit_mbit=mbit(self.dl.limit), ul_limit_mbit=mbit(self.ul.limit) if self.ul else None,
             dl_ceiling_mbit=mbit(self.dl.ceiling), delay_ms_median=round(statistics.median(deltas), 1) if deltas else None,
             delay_ms_max=round(st["delta_max"], 1) if st["delta_max"] is not None else None,
-            bloated_ticks=st["bloated"], no_measurement=st["no_measurement"], decreases=st["decreases"],
+            bloated_ticks=st["bloated"], bloated_while_idle=st["bloated_while_idle"],
+            no_measurement=st["no_measurement"], decreases=st["decreases"],
             increases=st["increases"], sets=st["sets"], state=self.state, dry_run=self.cfg.dry_run,
             baseline_ms={t: round(b, 1) for t, b in self.delay.base.items()})
         self._reset_stats()

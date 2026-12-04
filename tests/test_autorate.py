@@ -91,6 +91,30 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(ctl.ul.limit, 20 * M)        # upload idle: untouched
         self.assertAlmostEqual(c.sets[-1][0], 120 * M)
 
+    def test_trickle_upload_keeps_its_limit(self):
+        ctl, (c,), refl, now = make()
+        c.dl, c.ul = 63 * M, 1.8 * M           # the case from the live log: seeding trickle next to a download
+        step(ctl, now, 3)
+        refl.rtt = 90.0
+        step(ctl, now, 2)
+        self.assertLess(ctl.dl.limit, 63 * M)
+        self.assertEqual(ctl.ul.limit, 20 * M)
+
+    def test_upload_alone_or_heavy_is_cut(self):
+        ctl, (c,), refl, now = make()
+        c.dl, c.ul = 0, 12 * M                 # only upload active: it is the cause
+        step(ctl, now, 3)
+        refl.rtt = 90.0
+        step(ctl, now, 2)
+        self.assertAlmostEqual(ctl.ul.limit, 12 * M * 0.8)
+        ctl2, (c2,), refl2, now2 = make()
+        c2.dl, c2.ul = 150 * M, 8 * M          # both heavy (upload >= 25 % of its 20 Mbit max): both cut
+        step(ctl2, now2, 3)
+        refl2.rtt = 90.0
+        step(ctl2, now2, 2)
+        self.assertAlmostEqual(ctl2.ul.limit, 8 * M * 0.8)
+        self.assertAlmostEqual(ctl2.dl.limit, 120 * M)
+
     def test_decrease_hold_and_floor(self):
         ctl, (c,), refl, now = make()
         c.dl = 15 * M
@@ -247,9 +271,16 @@ class DelayMonitorTests(unittest.TestCase):
         self.mon.update({"a": ("ok", 30.0)}, idle=False)
         self.mon.update({"a": ("ok", 20.0)}, idle=False)
         self.assertAlmostEqual(self.mon.base["a"], 21.0)
-        delta = self.mon.update({"a": ("ok", 121.0)}, idle=False)
-        self.assertAlmostEqual(delta, 100.0)
-        self.assertAlmostEqual(self.mon.base["a"], 21.1)
+        delta = self.mon.update({"a": ("ok", 51.0)}, idle=False)
+        self.assertAlmostEqual(delta, 30.0)
+        self.assertAlmostEqual(self.mon.base["a"], 21.03)
+
+    def test_spikes_cannot_drag_the_baseline_up(self):
+        self.mon.update({"a": ("ok", 13.0)}, idle=True)
+        for _ in range(60):                    # a minute of 450 ms spikes while our clients are idle
+            self.mon.update({"a": ("ok", 463.0)}, idle=True)
+        self.assertLess(self.mon.base["a"], 13.0 + 60 * 0.01 * 30 + 0.001)  # at most 0.3 ms per tick
+        self.assertGreater(self.mon.base["a"], 13.0)
 
     def test_timeouts_count_errors_do_not(self):
         for t in "abc":

@@ -52,6 +52,7 @@ services:
       # INCREASE_FAST: "1.04"
       # INCREASE_SLOW: "1.005"
       # HIGH_LOAD: "0.75"
+      # LOADED_SHARE: "0.25"
       # IDLE_MBIT: "1"
       # MIN_CHANGE_PCT: "3"
       # LOG_EVERY: "60"
