@@ -294,6 +294,11 @@ def mbit(bps: float | None) -> float | None:
     return None if bps is None else round(bps / MBIT, 1)
 
 
+def same_limit(a: float, b: float) -> bool:
+    """Two limits in bytes/s are the same within client rounding (SABnzbd works in KiB/s): 2 KiB/s or 1 %."""
+    return abs(a - b) <= max(2048.0, 0.01 * max(a, b))
+
+
 # ------------------------------------------------------------------------------ delay measurement
 
 def tcp_rtt(target: str, timeout: float) -> tuple:
@@ -603,6 +608,7 @@ class Controller:
         self.window = collections.deque(maxlen=cfg.window_ticks)
         self.last_decrease = -math.inf
         self.applied: dict = {}       # client -> (dl, ul) last sent
+        self.seen: dict = {}          # client -> (dl_limit, ul_limit) the client reported last tick
         self.originals: dict = {}     # client -> Sample.restore token
         self.client_state: dict = {}  # client -> "ok" | error text (log only on change)
         self.backoff: dict = {}       # client -> (no request before, current wait) after refused credentials
@@ -640,7 +646,8 @@ class Controller:
     # -- statistics for the periodic summary
     def _reset_stats(self) -> None:
         self.stats = {"ticks": 0, "bloated": 0, "bloated_while_idle": 0, "no_measurement": 0, "decreases": 0, "increases": 0,
-                      "delta_max": None, "deltas": collections.deque(maxlen=3600), "dl": 0.0, "ul": 0.0, "sets": 0}
+                      "delta_max": None, "deltas": collections.deque(maxlen=3600), "dl": 0.0, "ul": 0.0, "sets": 0,
+                      "external": 0}
         self.stats_since = self.clock()
 
     def _note_client(self, name: str, problem: str | None) -> None:
@@ -768,6 +775,27 @@ class Controller:
             return True
         return abs(value - prev) > self.cfg.min_change_pct / 100 * prev
 
+    def _check_external(self, name: str, sample: Sample) -> None:
+        """Forget what we sent when the client's own limit changed to something we did not send (a scheduler
+        entry in the client, a click in its UI, another tool), so apply() sends our value again at once.
+        Only a *change* of the reported limit counts: a client that always reports a slightly different
+        value than it was given (rounding, percent display) triggers at most one extra send, not a loop."""
+        now = (sample.dl_limit, sample.ul_limit)
+        before = self.seen.get(name)
+        self.seen[name] = now
+        sent = self.applied.get(name)
+        if before is None or sent is None:
+            return
+        for idx, direction in ((0, "download"), (1, "upload")):
+            if sent[idx] is None or same_limit(now[idx], before[idx]) or same_limit(now[idx], sent[idx]):
+                continue
+            log("external_change", client=name, direction=direction, sent_mbit=mbit(sent[idx]),
+                client_mbit=mbit(now[idx]) if now[idx] else "unlimited",
+                note="limit changed outside download-autorate (client scheduler or UI): setting ours again")
+            self.stats["external"] += 1
+            self.applied[name] = (None, sent[1]) if idx == 0 else (sent[0], None)
+            sent = self.applied[name]
+
     def apply(self, samples: dict) -> None:
         dl_alloc = allocate(self.dl.limit, {n: s.dl for n, s in samples.items()}, self.cfg.idle, self.cfg.share_mix)
         uploaders = {c.name for c in self.clients if c.uploads}
@@ -778,6 +806,7 @@ class Controller:
         for c in self.clients:
             if c.name not in samples:
                 continue
+            self._check_external(c.name, samples[c.name])
             dl, ul = dl_alloc.get(c.name), ul_alloc.get(c.name)
             dl = dl if self._due(c.name, 0, dl) else None
             ul = ul if self._due(c.name, 1, ul) else None
@@ -823,7 +852,7 @@ class Controller:
             delay_ms_max=round(st["delta_max"], 1) if st["delta_max"] is not None else None,
             bloated_ticks=st["bloated"], bloated_while_idle=st["bloated_while_idle"],
             no_measurement=st["no_measurement"], decreases=st["decreases"],
-            increases=st["increases"], sets=st["sets"], state=self.state, dry_run=self.cfg.dry_run,
+            increases=st["increases"], sets=st["sets"], external_changes=st["external"], state=self.state, dry_run=self.cfg.dry_run,
             baseline_ms={t: round(b, 1) for t, b in self.delay.base.items()})
         self._reset_stats()
 
