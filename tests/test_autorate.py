@@ -229,6 +229,37 @@ class ControllerTests(unittest.TestCase):
         step(ctl, now, 2)                      # 104.06: > 3 % above 101 -> sent
         self.assertEqual(len(c.sets), 2)
 
+    def test_external_change_is_set_again(self):
+        ctl, (c,), _, now = make()
+        step(ctl, now, 3)
+        self.assertEqual(c.sets, [(200 * M, 20 * M)])
+        c.dl_limit = 40 * M                    # the client's own scheduler: "speedlimit 5m" at 06:00
+        step(ctl, now)
+        self.assertEqual(c.sets[-1], (200 * M, None))   # ours again; upload was not touched
+        c.ul_limit = 0                         # someone lifts the upload limit in the UI
+        step(ctl, now)
+        self.assertEqual(c.sets[-1], (None, 20 * M))
+        step(ctl, now, 5)
+        self.assertEqual(len(c.sets), 3)
+        self.assertEqual(ctl.stats["external"], 2)
+
+    def test_client_rounding_is_no_resend_loop(self):
+        class Rounding(FakeClient):            # always reports 10 % less than it was given
+            def set(self, dl=None, ul=None):
+                super().set(dl, ul)
+                if dl is not None:
+                    self.dl_limit = dl * 0.9
+
+        ctl, (c,), _, now = make([Rounding()])
+        step(ctl, now, 20)
+        self.assertLessEqual(len(c.sets), 2)   # at most one extra send, then quiet
+
+    def test_rounding_within_tolerance_is_ignored(self):
+        self.assertTrue(da.same_limit(37.5 * M, 37.5 * M + 500))   # SABnzbd: KiB rounding
+        self.assertTrue(da.same_limit(0, 0))
+        self.assertFalse(da.same_limit(0, 2 * M))
+        self.assertFalse(da.same_limit(300 * M, 40 * M))
+
     def test_restore_and_state_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             ctl, (c,), _, now = make(state_dir=tmp)

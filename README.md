@@ -55,6 +55,9 @@ Details:
 - **Hands off:** while qBittorrent's *alternative speed limits* (the turtle icon) are on, the controller does
   nothing. Switch them on when you want to set the speed yourself for a while.
 - **Fewer API calls:** a new limit is sent only when it changes by more than `MIN_CHANGE_PCT` percent.
+- **Outside changes are undone:** when a client's limit changes to something the controller did not send (a
+  speed-limit entry in SABnzbd's scheduler, a value typed into a web UI), the next tick sets its own value again and
+  logs `external_change`. Use qBittorrent's alternative limits (above) to take over by hand.
 
 What it cannot do: it cannot tell your downloads apart from other traffic on the line. When someone else fills the
 line while your clients are idle, it logs `bloat_not_ours` and leaves the limits alone.
@@ -76,6 +79,10 @@ line while your clients are idle, it logs `bloat_not_ours` and leaves the limits
 **qBittorrent settings that help** (Options › Speed): tick *Apply rate limit to transport overhead* and
 *Apply rate limit to µTP protocol*. Turn off *Schedule the use of alternative rate limits*: the scheduler would switch
 the controller off during the scheduled hours.
+
+**SABnzbd settings that help:** remove or disable *speedlimit* entries under **Config › Scheduling** (the controller
+overrides them within a second anyway, so they only cause log noise), and set **Config › General › Maximum line speed**
+to about your line's maximum, so SABnzbd's percentage display makes sense.
 
 ## Settings
 
@@ -163,6 +170,7 @@ Log events (one JSON object per line):
 | `decrease` | congestion: old/new limit, achieved rate, measured extra delay |
 | `summary` | every `LOG_EVERY` s: average rates, limits, delay median/max, cuts, increases, baselines |
 | `override_on` / `override_off` | qBittorrent's alternative limits switched on/off |
+| `external_change` | a client's limit was changed by something else; the controller's value is set again |
 | `client_error` / `client_ok` | a client stopped/started answering (logged once per change) |
 | `restored`, `restore_failed` | original limits put back on stop |
 
